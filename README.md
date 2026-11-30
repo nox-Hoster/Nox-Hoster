@@ -1,18 +1,19 @@
-# NOXHOSTER starter
+# NOXHOSTER v2 — Supabase customer portal
 
-A responsive glassmorphism landing page for the NOXHOSTER hosting platform.
+Includes the glassmorphism landing page, Supabase email/password sign-up and sign-in, session persistence, sign-out, customer dashboard, and create/list website project records protected by the existing `public.sites` RLS policies.
 
-## Run locally
-1. Install Node.js 20 or newer.
-2. Run `npm install`.
-3. Run `npm run dev`.
+## Render environment variables
+In the Render Static Site dashboard > Environment, add:
+- `VITE_SUPABASE_URL` = your Supabase Project URL
+- `VITE_SUPABASE_ANON_KEY` = your Supabase publishable key
 
-## Deploy on Render
-1. Push this project to a GitHub repository named `noxhoster`.
-2. In Render, choose **New + → Static Site** and connect the repository.
-3. Use:
-   - Build Command: `npm install && npm run build`
-   - Publish Directory: `dist`
-4. Deploy.
+These are browser-visible values by design. Never place Supabase secret/service-role keys or database passwords in frontend code or GitHub.
 
-This is the initial public-facing landing page only. It does not yet provision customer hosting, run PHP/Node apps, store uploads, or provide user accounts. Those require a backend, database, object storage, and isolated runtime infrastructure. Configure the contact email and domain before public launch.
+Build command: `npm install && npm run build`
+Publish directory: `dist`
+
+## Supabase Auth URL configuration
+In Supabase Authentication > URL Configuration, set Site URL to your Render URL (for example `https://nox-hoster.onrender.com`) and add it to Redirect URLs.
+
+## Current limitations
+This milestone creates accounts and website project records only. It does not yet upload or serve customer website files, execute PHP/Node.js code, provision databases, or deploy customer projects. Those require a backend service, private storage, and isolated runtime infrastructure.
