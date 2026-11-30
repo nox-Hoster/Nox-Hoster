@@ -38,6 +38,7 @@ export default function FileManager({ site, session, onBack }) {
 
   async function uploadFiles(event) {
     const selected = Array.from(event.target.files || []);
+
     if (!selected.length) return;
 
     setUploading(true);
@@ -73,20 +74,45 @@ export default function FileManager({ site, session, onBack }) {
   }
 
   async function downloadFile(name) {
-    const { data, error } = await supabase.storage
-      .from('site-files')
-      .createSignedUrl(`${folder}/${name}`, 60);
+    setError('');
+    setMessage('');
 
-    if (error) {
-      setError(error.message);
-      return;
+    try {
+      const { data, error } = await supabase.storage
+        .from('site-files')
+        .createSignedUrl(`${folder}/${name}`, 300);
+
+      if (error) throw error;
+
+      const response = await fetch(data.signedUrl);
+
+      if (!response.ok) {
+        throw new Error(`Download failed: ${response.status}`);
+      }
+
+      const blob = await response.blob();
+      const downloadUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+
+      link.href = downloadUrl;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 30000);
+
+      setMessage('Download started.');
+    } catch (err) {
+      setError(err.message || 'Could not download this file.');
     }
-
-    window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
   }
 
   async function deleteFile(name) {
     if (!window.confirm(`Delete ${name}?`)) return;
+
+    setError('');
+    setMessage('');
 
     const { error } = await supabase.storage
       .from('site-files')
@@ -107,6 +133,7 @@ export default function FileManager({ site, session, onBack }) {
       </button>
 
       <h2>File Manager</h2>
+
       <p style={{ color: '#9ba9c3' }}>
         Website: {site.name}
       </p>
@@ -114,9 +141,12 @@ export default function FileManager({ site, session, onBack }) {
       <div className="glass" style={{ padding: 18, borderRadius: 12 }}>
         <label style={{ display: 'block', marginBottom: 15 }}>
           <strong>Upload website files</strong>
+
           <p style={{ color: '#9ba9c3', fontSize: 12 }}>
-            HTML, CSS, JavaScript, images and other files. Maximum 50 MB per file.
+            HTML, CSS, JavaScript, images and other files.
+            Maximum 50 MB per file.
           </p>
+
           <input
             type="file"
             multiple
@@ -130,9 +160,18 @@ export default function FileManager({ site, session, onBack }) {
         {error && <p className="error">{error}</p>}
         {message && <p className="success">{message}</p>}
 
-        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+        <div style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center'
+        }}>
           <strong>Your files ({files.length})</strong>
-          <button className="secondary" onClick={loadFiles}>
+
+          <button
+            className="secondary"
+            onClick={loadFiles}
+            disabled={loading}
+          >
             Refresh
           </button>
         </div>
@@ -147,9 +186,17 @@ export default function FileManager({ site, session, onBack }) {
           <div
             key={file.name}
             className="site"
-            style={{ display: 'flex', alignItems: 'center', gap: 10 }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              flexWrap: 'wrap'
+            }}
           >
-            <span style={{ flex: 1, overflowWrap: 'anywhere' }}>
+            <span style={{
+              flex: 1,
+              overflowWrap: 'anywhere'
+            }}>
               {file.name}
             </span>
 
