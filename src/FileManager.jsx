@@ -6,20 +6,21 @@ function getContentType(filename) {
   const ext = filename.split('.').pop().toLowerCase();
 
   const types = {
-    html: 'text/html; charset=utf-8',
-    htm: 'text/html; charset=utf-8',
-    css: 'text/css; charset=utf-8',
-    js: 'text/javascript; charset=utf-8',
-    mjs: 'text/javascript; charset=utf-8',
+    html: 'text/html',
+    htm: 'text/html',
+    css: 'text/css',
+    js: 'text/javascript',
+    mjs: 'text/javascript',
     json: 'application/json',
+    txt: 'text/plain',
+    xml: 'application/xml',
+    svg: 'image/svg+xml',
     png: 'image/png',
     jpg: 'image/jpeg',
     jpeg: 'image/jpeg',
     gif: 'image/gif',
-    svg: 'image/svg+xml',
     webp: 'image/webp',
     ico: 'image/x-icon',
-    txt: 'text/plain; charset=utf-8',
     pdf: 'application/pdf',
     mp4: 'video/mp4',
     mp3: 'audio/mpeg',
@@ -84,11 +85,10 @@ export default function FileManager({ site, session, onBack }) {
         }
 
         const safeName = file.name.replace(/[\\/]/g, '_');
-        const path = `${folder}/${safeName}`;
 
         const { error } = await supabase.storage
           .from('site-files')
-          .upload(path, file, {
+          .upload(`${folder}/${safeName}`, file, {
             upsert: true,
             contentType: getContentType(safeName),
             cacheControl: '60'
@@ -119,12 +119,14 @@ export default function FileManager({ site, session, onBack }) {
 
       const url = URL.createObjectURL(data);
       const link = document.createElement('a');
+
       link.href = url;
       link.download = name;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
       setError(err.message || 'Download failed.');
     }
@@ -168,28 +170,43 @@ export default function FileManager({ site, session, onBack }) {
           const sourceName = `${sourcePath}/${item.name}`;
           const destinationName = `${destinationPath}/${item.name}`;
 
-          // Folders have no file ID in Supabase Storage listings.
+          // Recursively copy folders.
           if (!item.id) {
             await copyFolder(sourceName, destinationName);
             continue;
           }
 
-          const { data: blob, error: downloadError } =
+          const { data: originalBlob, error: downloadError } =
             await supabase.storage
               .from('site-files')
               .download(sourceName);
 
-          if (downloadError) throw downloadError;
+          if (downloadError) {
+            throw new Error(
+              `Could not download ${item.name}: ${downloadError.message}`
+            );
+          }
+
+          // Force the correct content type, even if the original
+          // uploaded file was incorrectly saved as text/plain.
+          const contentType = getContentType(item.name);
+          const correctedBlob = new Blob([originalBlob], {
+            type: contentType
+          });
 
           const { error: uploadError } = await supabase.storage
             .from('published-sites')
-            .upload(destinationName, blob, {
+            .upload(destinationName, correctedBlob, {
               upsert: true,
-              contentType: getContentType(item.name),
+              contentType: contentType,
               cacheControl: '60'
             });
 
-          if (uploadError) throw uploadError;
+          if (uploadError) {
+            throw new Error(
+              `Could not publish ${item.name}: ${uploadError.message}`
+            );
+          }
 
           publishedCount++;
         }
@@ -204,13 +221,16 @@ export default function FileManager({ site, session, onBack }) {
       const { data: indexFiles, error: indexError } =
         await supabase.storage
           .from('published-sites')
-          .list(folder, { limit: 1000, search: 'index.html' });
+          .list(folder, {
+            limit: 1000,
+            search: 'index.html'
+          });
 
       if (indexError) throw indexError;
 
       if (!indexFiles?.some(file => file.name === 'index.html')) {
         throw new Error(
-          'index.html was not found in your main website folder. Upload index.html first.'
+          'index.html was not found in your main website folder.'
         );
       }
 
@@ -240,8 +260,8 @@ export default function FileManager({ site, session, onBack }) {
           ← Back
         </button>
 
-        <h2 style={styles.heading}>File Manager</h2>
-        <p style={styles.siteName}>{site.name}</p>
+        <h2>File Manager</h2>
+        <p style={styles.muted}>{site.name}</p>
       </div>
 
       <div style={styles.actions}>
@@ -278,7 +298,8 @@ export default function FileManager({ site, session, onBack }) {
 
       {publicUrl && (
         <div style={styles.publicBox}>
-          <strong>Your website is published!</strong>
+          <strong>Your website URL</strong>
+
           <a
             href={publicUrl}
             target="_blank"
@@ -287,21 +308,27 @@ export default function FileManager({ site, session, onBack }) {
           >
             Open Published Website
           </a>
+
           <button
             style={styles.copyButton}
-            onClick={() => {
-              navigator.clipboard.writeText(publicUrl);
-              setMessage('Website URL copied.');
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(publicUrl);
+                setMessage('Website URL copied.');
+              } catch {
+                setError('Could not copy URL. Please copy it manually.');
+              }
             }}
           >
             Copy Website URL
           </button>
+
           <p style={styles.urlText}>{publicUrl}</p>
         </div>
       )}
 
       <div style={styles.fileBox}>
-        <h3 style={styles.fileHeading}>Your Website Files</h3>
+        <h3>Your Website Files</h3>
 
         {loading ? (
           <p>Loading files...</p>
@@ -335,9 +362,9 @@ export default function FileManager({ site, session, onBack }) {
       </div>
 
       <p style={styles.note}>
-        Upload your website files with index.html in the main folder.
-        This publisher supports static websites (HTML, CSS, JavaScript and
-        other static files).
+        NOXHOSTER currently publishes static websites using HTML, CSS,
+        JavaScript and other static files. Keep index.html in the main
+        website folder.
       </p>
     </div>
   );
@@ -363,11 +390,7 @@ const styles = {
     borderRadius: '8px',
     cursor: 'pointer'
   },
-  heading: {
-    marginBottom: '5px',
-    fontSize: '26px'
-  },
-  siteName: {
+  muted: {
     color: '#94a3b8'
   },
   actions: {
@@ -447,9 +470,6 @@ const styles = {
     padding: '16px',
     background: '#172033',
     borderRadius: '10px'
-  },
-  fileHeading: {
-    marginTop: 0
   },
   fileRow: {
     display: 'flex',
