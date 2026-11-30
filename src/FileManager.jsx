@@ -6,8 +6,10 @@ export default function FileManager({ site, session, onBack }) {
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [publishing, setPublishing] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [publicUrl, setPublicUrl] = useState('');
 
   const userId = session.user.id;
   const folder = `${userId}/${site.id}`;
@@ -52,11 +54,10 @@ export default function FileManager({ site, session, onBack }) {
       }
 
       const safeName = file.name.replace(/[\\/]/g, '_');
-      const path = `${folder}/${safeName}`;
 
       const { error } = await supabase.storage
         .from('site-files')
-        .upload(path, file, {
+        .upload(`${folder}/${safeName}`, file, {
           upsert: true,
           contentType: file.type || 'application/octet-stream'
         });
@@ -75,7 +76,6 @@ export default function FileManager({ site, session, onBack }) {
 
   async function downloadFile(name) {
     setError('');
-    setMessage('');
 
     try {
       const { data, error } = await supabase.storage
@@ -87,32 +87,27 @@ export default function FileManager({ site, session, onBack }) {
       const response = await fetch(data.signedUrl);
 
       if (!response.ok) {
-        throw new Error(`Download failed: ${response.status}`);
+        throw new Error('Download failed.');
       }
 
       const blob = await response.blob();
-      const downloadUrl = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
 
-      link.href = downloadUrl;
+      link.href = url;
       link.download = name;
       document.body.appendChild(link);
       link.click();
       link.remove();
 
-      setTimeout(() => URL.revokeObjectURL(downloadUrl), 30000);
-
-      setMessage('Download started.');
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
     } catch (err) {
-      setError(err.message || 'Could not download this file.');
+      setError(err.message);
     }
   }
 
   async function deleteFile(name) {
     if (!window.confirm(`Delete ${name}?`)) return;
-
-    setError('');
-    setMessage('');
 
     const { error } = await supabase.storage
       .from('site-files')
@@ -124,6 +119,89 @@ export default function FileManager({ site, session, onBack }) {
       setMessage('File deleted.');
       await loadFiles();
     }
+  }
+
+  async function publishWebsite() {
+    setPublishing(true);
+    setError('');
+    setMessage('');
+    setPublicUrl('');
+
+    try {
+      let publishedCount = 0;
+
+      async function copyFolder(sourcePath, destinationPath) {
+        const { data, error } = await supabase.storage
+          .from('site-files')
+          .list(sourcePath, { limit: 1000 });
+
+        if (error) throw error;
+
+        for (const item of data || []) {
+          const sourceName = `${sourcePath}/${item.name}`;
+          const destinationName = `${destinationPath}/${item.name}`;
+
+          if (!item.id) {
+            await copyFolder(sourceName, destinationName);
+            continue;
+          }
+
+          const { data: blob, error: downloadError } =
+            await supabase.storage
+              .from('site-files')
+              .download(sourceName);
+
+          if (downloadError) throw downloadError;
+
+          const { error: uploadError } = await supabase.storage
+            .from('published-sites')
+            .upload(destinationName, blob, {
+              upsert: true,
+              contentType:
+                item.metadata?.mimetype ||
+                blob.type ||
+                'application/octet-stream',
+              cacheControl: '60'
+            });
+
+          if (uploadError) throw uploadError;
+
+          publishedCount++;
+        }
+      }
+
+      await copyFolder(folder, folder);
+
+      if (publishedCount === 0) {
+        throw new Error('No website files were found to publish.');
+      }
+
+      const { data: indexFile, error: indexError } =
+        await supabase.storage
+          .from('published-sites')
+          .list(folder, { search: 'index.html' });
+
+      if (indexError) throw indexError;
+
+      if (!indexFile?.some(file => file.name === 'index.html')) {
+        throw new Error(
+          'index.html was not found in the main website folder.'
+        );
+      }
+
+      const { data: urlData } = supabase.storage
+        .from('published-sites')
+        .getPublicUrl(`${folder}/index.html`);
+
+      setPublicUrl(urlData.publicUrl);
+      setMessage(
+        `Website published successfully! ${publishedCount} files copied.`
+      );
+    } catch (err) {
+      setError(err.message || 'Publishing failed.');
+    }
+
+    setPublishing(false);
   }
 
   return (
@@ -150,15 +228,46 @@ export default function FileManager({ site, session, onBack }) {
           <input
             type="file"
             multiple
-            disabled={uploading}
+            disabled={uploading || publishing}
             onChange={uploadFiles}
           />
         </label>
 
+        <button
+          onClick={publishWebsite}
+          disabled={publishing || uploading || loading}
+        >
+          {publishing ? 'Publishing...' : 'Publish Website'}
+        </button>
+
         {uploading && <p>Uploading files...</p>}
+        {publishing && <p>Copying files to public storage...</p>}
         {loading && <p>Loading files...</p>}
+
         {error && <p className="error">{error}</p>}
         {message && <p className="success">{message}</p>}
+
+        {publicUrl && (
+          <div style={{ margin: '15px 0', overflowWrap: 'anywhere' }}>
+            <strong>Your public website:</strong>
+            <p>
+              <a
+                href={publicUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: '#66b5ff' }}
+              >
+                {publicUrl}
+              </a>
+            </p>
+            <button
+              className="secondary"
+              onClick={() => navigator.clipboard.writeText(publicUrl)}
+            >
+              Copy website link
+            </button>
+          </div>
+        )}
 
         <div style={{
           display: 'flex',
