@@ -2,6 +2,35 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from './supabase';
 
+function getContentType(filename) {
+  const ext = filename.split('.').pop().toLowerCase();
+
+  const types = {
+    html: 'text/html; charset=utf-8',
+    htm: 'text/html; charset=utf-8',
+    css: 'text/css; charset=utf-8',
+    js: 'text/javascript; charset=utf-8',
+    mjs: 'text/javascript; charset=utf-8',
+    json: 'application/json',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    svg: 'image/svg+xml',
+    webp: 'image/webp',
+    ico: 'image/x-icon',
+    txt: 'text/plain; charset=utf-8',
+    pdf: 'application/pdf',
+    mp4: 'video/mp4',
+    mp3: 'audio/mpeg',
+    woff: 'font/woff',
+    woff2: 'font/woff2',
+    ttf: 'font/ttf'
+  };
+
+  return types[ext] || 'application/octet-stream';
+}
+
 export default function FileManager({ site, session, onBack }) {
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -18,20 +47,22 @@ export default function FileManager({ site, session, onBack }) {
     setLoading(true);
     setError('');
 
-    const { data, error } = await supabase.storage
-      .from('site-files')
-      .list(folder, {
-        limit: 100,
-        sortBy: { column: 'name', order: 'asc' }
-      });
+    try {
+      const { data, error } = await supabase.storage
+        .from('site-files')
+        .list(folder, {
+          limit: 1000,
+          sortBy: { column: 'name', order: 'asc' }
+        });
 
-    if (error) {
-      setError(error.message);
-    } else {
+      if (error) throw error;
+
       setFiles(data || []);
+    } catch (err) {
+      setError(err.message || 'Could not load files.');
+    } finally {
+      setLoading(false);
     }
-
-    setLoading(false);
   }
 
   useEffect(() => {
@@ -40,38 +71,40 @@ export default function FileManager({ site, session, onBack }) {
 
   async function uploadFiles(event) {
     const selected = Array.from(event.target.files || []);
-
     if (!selected.length) return;
 
     setUploading(true);
     setError('');
     setMessage('');
 
-    for (const file of selected) {
-      if (file.size > 50 * 1024 * 1024) {
-        setError(`${file.name} is larger than 50 MB.`);
-        continue;
+    try {
+      for (const file of selected) {
+        if (file.size > 50 * 1024 * 1024) {
+          throw new Error(`${file.name} is larger than 50 MB.`);
+        }
+
+        const safeName = file.name.replace(/[\\/]/g, '_');
+        const path = `${folder}/${safeName}`;
+
+        const { error } = await supabase.storage
+          .from('site-files')
+          .upload(path, file, {
+            upsert: true,
+            contentType: getContentType(safeName),
+            cacheControl: '60'
+          });
+
+        if (error) throw new Error(`${file.name}: ${error.message}`);
       }
 
-      const safeName = file.name.replace(/[\\/]/g, '_');
-
-      const { error } = await supabase.storage
-        .from('site-files')
-        .upload(`${folder}/${safeName}`, file, {
-          upsert: true,
-          contentType: file.type || 'application/octet-stream'
-        });
-
-      if (error) {
-        setError(`${file.name}: ${error.message}`);
-      } else {
-        setMessage('Upload completed.');
-      }
+      setMessage('Files uploaded successfully.');
+      await loadFiles();
+    } catch (err) {
+      setError(err.message || 'Upload failed.');
+    } finally {
+      event.target.value = '';
+      setUploading(false);
     }
-
-    event.target.value = '';
-    await loadFiles();
-    setUploading(false);
   }
 
   async function downloadFile(name) {
@@ -80,34 +113,28 @@ export default function FileManager({ site, session, onBack }) {
     try {
       const { data, error } = await supabase.storage
         .from('site-files')
-        .createSignedUrl(`${folder}/${name}`, 300);
+        .download(`${folder}/${name}`);
 
       if (error) throw error;
 
-      const response = await fetch(data.signedUrl);
-
-      if (!response.ok) {
-        throw new Error('Download failed.');
-      }
-
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(data);
       const link = document.createElement('a');
-
       link.href = url;
       link.download = name;
       document.body.appendChild(link);
       link.click();
       link.remove();
-
-      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      URL.revokeObjectURL(url);
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Download failed.');
     }
   }
 
   async function deleteFile(name) {
     if (!window.confirm(`Delete ${name}?`)) return;
+
+    setError('');
+    setMessage('');
 
     const { error } = await supabase.storage
       .from('site-files')
@@ -141,6 +168,7 @@ export default function FileManager({ site, session, onBack }) {
           const sourceName = `${sourcePath}/${item.name}`;
           const destinationName = `${destinationPath}/${item.name}`;
 
+          // Folders have no file ID in Supabase Storage listings.
           if (!item.id) {
             await copyFolder(sourceName, destinationName);
             continue;
@@ -157,10 +185,7 @@ export default function FileManager({ site, session, onBack }) {
             .from('published-sites')
             .upload(destinationName, blob, {
               upsert: true,
-              contentType:
-                item.metadata?.mimetype ||
-                blob.type ||
-                'application/octet-stream',
+              contentType: getContentType(item.name),
               cacheControl: '60'
             });
 
@@ -176,16 +201,16 @@ export default function FileManager({ site, session, onBack }) {
         throw new Error('No website files were found to publish.');
       }
 
-      const { data: indexFile, error: indexError } =
+      const { data: indexFiles, error: indexError } =
         await supabase.storage
           .from('published-sites')
-          .list(folder, { search: 'index.html' });
+          .list(folder, { limit: 1000, search: 'index.html' });
 
       if (indexError) throw indexError;
 
-      if (!indexFile?.some(file => file.name === 'index.html')) {
+      if (!indexFiles?.some(file => file.name === 'index.html')) {
         throw new Error(
-          'index.html was not found in the main website folder.'
+          'index.html was not found in your main website folder. Upload index.html first.'
         );
       }
 
@@ -193,138 +218,275 @@ export default function FileManager({ site, session, onBack }) {
         .from('published-sites')
         .getPublicUrl(`${folder}/index.html`);
 
+      if (!urlData?.publicUrl) {
+        throw new Error('Could not generate the public website URL.');
+      }
+
       setPublicUrl(urlData.publicUrl);
       setMessage(
         `Website published successfully! ${publishedCount} files copied.`
       );
     } catch (err) {
       setError(err.message || 'Publishing failed.');
+    } finally {
+      setPublishing(false);
     }
-
-    setPublishing(false);
   }
 
   return (
-    <section style={{ color: '#eef3ff' }}>
-      <button className="secondary" onClick={onBack}>
-        ← Back to websites
-      </button>
+    <div style={styles.page}>
+      <div style={styles.header}>
+        <button style={styles.backButton} onClick={onBack}>
+          ← Back
+        </button>
 
-      <h2>File Manager</h2>
+        <h2 style={styles.heading}>File Manager</h2>
+        <p style={styles.siteName}>{site.name}</p>
+      </div>
 
-      <p style={{ color: '#9ba9c3' }}>
-        Website: {site.name}
-      </p>
-
-      <div className="glass" style={{ padding: 18, borderRadius: 12 }}>
-        <label style={{ display: 'block', marginBottom: 15 }}>
-          <strong>Upload website files</strong>
-
-          <p style={{ color: '#9ba9c3', fontSize: 12 }}>
-            HTML, CSS, JavaScript, images and other files.
-            Maximum 50 MB per file.
-          </p>
-
+      <div style={styles.actions}>
+        <label style={styles.uploadButton}>
+          {uploading ? 'Uploading...' : '+ Upload Files'}
           <input
             type="file"
             multiple
-            disabled={uploading || publishing}
+            disabled={uploading}
             onChange={uploadFiles}
+            style={{ display: 'none' }}
           />
         </label>
 
         <button
+          style={styles.refreshButton}
+          onClick={loadFiles}
+          disabled={loading}
+        >
+          {loading ? 'Loading...' : '↻ Refresh'}
+        </button>
+
+        <button
+          style={styles.publishButton}
           onClick={publishWebsite}
-          disabled={publishing || uploading || loading}
+          disabled={publishing || uploading}
         >
           {publishing ? 'Publishing...' : 'Publish Website'}
         </button>
+      </div>
 
-        {uploading && <p>Uploading files...</p>}
-        {publishing && <p>Copying files to public storage...</p>}
-        {loading && <p>Loading files...</p>}
+      {message && <div style={styles.success}>{message}</div>}
+      {error && <div style={styles.error}>{error}</div>}
 
-        {error && <p className="error">{error}</p>}
-        {message && <p className="success">{message}</p>}
-
-        {publicUrl && (
-          <div style={{ margin: '15px 0', overflowWrap: 'anywhere' }}>
-            <strong>Your public website:</strong>
-            <p>
-              <a
-                href={publicUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: '#66b5ff' }}
-              >
-                {publicUrl}
-              </a>
-            </p>
-            <button
-              className="secondary"
-              onClick={() => navigator.clipboard.writeText(publicUrl)}
-            >
-              Copy website link
-            </button>
-          </div>
-        )}
-
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center'
-        }}>
-          <strong>Your files ({files.length})</strong>
-
-          <button
-            className="secondary"
-            onClick={loadFiles}
-            disabled={loading}
+      {publicUrl && (
+        <div style={styles.publicBox}>
+          <strong>Your website is published!</strong>
+          <a
+            href={publicUrl}
+            target="_blank"
+            rel="noreferrer"
+            style={styles.publicLink}
           >
-            Refresh
-          </button>
-        </div>
-
-        {files.length === 0 && !loading && (
-          <p style={{ color: '#9ba9c3', fontSize: 13 }}>
-            No files uploaded yet.
-          </p>
-        )}
-
-        {files.map(file => (
-          <div
-            key={file.name}
-            className="site"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              flexWrap: 'wrap'
+            Open Published Website
+          </a>
+          <button
+            style={styles.copyButton}
+            onClick={() => {
+              navigator.clipboard.writeText(publicUrl);
+              setMessage('Website URL copied.');
             }}
           >
-            <span style={{
-              flex: 1,
-              overflowWrap: 'anywhere'
-            }}>
-              {file.name}
-            </span>
+            Copy Website URL
+          </button>
+          <p style={styles.urlText}>{publicUrl}</p>
+        </div>
+      )}
 
-            <button
-              className="secondary"
-              onClick={() => downloadFile(file.name)}
-            >
-              Download
-            </button>
+      <div style={styles.fileBox}>
+        <h3 style={styles.fileHeading}>Your Website Files</h3>
 
-            <button
-              className="secondary"
-              onClick={() => deleteFile(file.name)}
-            >
-              Delete
-            </button>
-          </div>
-        ))}
+        {loading ? (
+          <p>Loading files...</p>
+        ) : files.length === 0 ? (
+          <p>No files uploaded yet.</p>
+        ) : (
+          files.map(file => (
+            <div key={file.name} style={styles.fileRow}>
+              <span style={styles.fileName}>
+                📄 {file.name}
+              </span>
+
+              <div style={styles.fileActions}>
+                <button
+                  style={styles.downloadButton}
+                  onClick={() => downloadFile(file.name)}
+                >
+                  Download
+                </button>
+
+                <button
+                  style={styles.deleteButton}
+                  onClick={() => deleteFile(file.name)}
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          ))
+        )}
       </div>
-    </section>
+
+      <p style={styles.note}>
+        Upload your website files with index.html in the main folder.
+        This publisher supports static websites (HTML, CSS, JavaScript and
+        other static files).
+      </p>
+    </div>
   );
 }
+
+const styles = {
+  page: {
+    minHeight: '100vh',
+    padding: '20px',
+    background: '#0b1120',
+    color: '#f8fafc',
+    fontFamily: 'Arial, sans-serif',
+    boxSizing: 'border-box'
+  },
+  header: {
+    marginBottom: '24px'
+  },
+  backButton: {
+    padding: '10px 16px',
+    background: '#25324a',
+    color: 'white',
+    border: 0,
+    borderRadius: '8px',
+    cursor: 'pointer'
+  },
+  heading: {
+    marginBottom: '5px',
+    fontSize: '26px'
+  },
+  siteName: {
+    color: '#94a3b8'
+  },
+  actions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '10px',
+    marginBottom: '20px'
+  },
+  uploadButton: {
+    padding: '12px 16px',
+    background: '#2563eb',
+    color: 'white',
+    borderRadius: '8px',
+    cursor: 'pointer',
+    fontWeight: 'bold'
+  },
+  refreshButton: {
+    padding: '12px 16px',
+    background: '#334155',
+    color: 'white',
+    border: 0,
+    borderRadius: '8px',
+    cursor: 'pointer'
+  },
+  publishButton: {
+    padding: '12px 16px',
+    background: '#059669',
+    color: 'white',
+    border: 0,
+    borderRadius: '8px',
+    cursor: 'pointer',
+    fontWeight: 'bold'
+  },
+  success: {
+    padding: '12px',
+    marginBottom: '12px',
+    background: '#064e3b',
+    color: '#a7f3d0',
+    borderRadius: '8px',
+    overflowWrap: 'anywhere'
+  },
+  error: {
+    padding: '12px',
+    marginBottom: '12px',
+    background: '#7f1d1d',
+    color: '#fecaca',
+    borderRadius: '8px',
+    overflowWrap: 'anywhere'
+  },
+  publicBox: {
+    padding: '16px',
+    marginBottom: '20px',
+    background: '#172554',
+    borderRadius: '10px',
+    overflowWrap: 'anywhere'
+  },
+  publicLink: {
+    display: 'block',
+    margin: '12px 0',
+    color: '#93c5fd',
+    fontWeight: 'bold'
+  },
+  copyButton: {
+    padding: '10px 14px',
+    background: '#2563eb',
+    color: 'white',
+    border: 0,
+    borderRadius: '7px',
+    cursor: 'pointer'
+  },
+  urlText: {
+    fontSize: '12px',
+    color: '#bfdbfe',
+    overflowWrap: 'anywhere'
+  },
+  fileBox: {
+    padding: '16px',
+    background: '#172033',
+    borderRadius: '10px'
+  },
+  fileHeading: {
+    marginTop: 0
+  },
+  fileRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '10px',
+    padding: '12px 0',
+    borderBottom: '1px solid #334155'
+  },
+  fileName: {
+    overflowWrap: 'anywhere'
+  },
+  fileActions: {
+    display: 'flex',
+    gap: '8px'
+  },
+  downloadButton: {
+    padding: '8px 10px',
+    background: '#2563eb',
+    color: 'white',
+    border: 0,
+    borderRadius: '6px',
+    cursor: 'pointer'
+  },
+  deleteButton: {
+    padding: '8px 10px',
+    background: '#991b1b',
+    color: 'white',
+    border: 0,
+    borderRadius: '6px',
+    cursor: 'pointer'
+  },
+  note: {
+    marginTop: '20px',
+    color: '#94a3b8',
+    fontSize: '13px',
+    lineHeight: 1.5
+  }
+};
